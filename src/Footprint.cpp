@@ -97,7 +97,16 @@ std::vector<cpd::BoundaryWithInset> regionFootprints(const std::vector<Eigen::Ve
                                                      const SuperpixelParams & params)
 {
     std::vector<cpd::BoundaryWithInset> footprints;
-    if (points.size() < 3)
+    // Non-finite projections (a degenerate plane frame, e.g. an exactly vertical surface) would make
+    // the grid's size negative; such points are skipped, and a region spanning more than
+    // kMaxExtent is not rasterized.
+    constexpr double kMaxExtent = 20.0;   // m
+    std::vector<Eigen::Vector2d> finite;
+    finite.reserve(points.size());
+    for (const auto & p : points)
+        if (p.allFinite())
+            finite.push_back(p);
+    if (finite.size() < 3)
         return footprints;
 
     const double res = params.footprint_resolution_;
@@ -105,19 +114,21 @@ std::vector<cpd::BoundaryWithInset> regionFootprints(const std::vector<Eigen::Ve
     const int footCells = std::max(1, (int) std::ceil(params.foot_radius_ / res));
 
     // Grid over the points, padded so closing and erosion never touch its border.
-    Eigen::Vector2d lo = points.front(), hi = points.front();
-    for (const auto & p : points)
+    Eigen::Vector2d lo = finite.front(), hi = finite.front();
+    for (const auto & p : finite)
     {
         lo = lo.cwiseMin(p);
         hi = hi.cwiseMax(p);
     }
+    if ((hi - lo).maxCoeff() > kMaxExtent)
+        return footprints;
     const int pad = closeCells + 2;
     const Grid grid{lo - Eigen::Vector2d::Constant(pad * res), res};
     const int cols = (int) std::ceil((hi.x() - lo.x()) / res) + 2 * pad + 1;
     const int rows = (int) std::ceil((hi.y() - lo.y()) / res) + 2 * pad + 1;
 
     cv::Mat mask(rows, cols, CV_8UC1, cv::Scalar(0));
-    for (const auto & p : points)
+    for (const auto & p : finite)
     {
         const int col = std::clamp((int) std::floor((p.x() - grid.origin.x()) / res), 0, cols - 1);
         const int row = std::clamp((int) std::floor((p.y() - grid.origin.y()) / res), 0, rows - 1);
