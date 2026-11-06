@@ -336,10 +336,10 @@ bool SuperpixelDepthSegmenter::frameReady()
         return false;
     if (!params_.use_floor_points_)
         return true;
-    // The floor points come on their own topic, published with the floor image; give them up to 50 ms.
+    // The floor points come on their own topic, published with the floor image; give them up to 200 ms.
     const int64_t stamp = rclcpp::Time(raw_depth_img_msg_->header.stamp).nanoseconds();
     return floor_points_msgs_.count(stamp) > 0 ||
-           std::chrono::steady_clock::now() - newFrameArrival_ > std::chrono::milliseconds(50);
+           std::chrono::steady_clock::now() - newFrameArrival_ > std::chrono::milliseconds(200);
 }
 
 bool SuperpixelDepthSegmenter::notReceivedDepthImage()
@@ -550,6 +550,7 @@ void SuperpixelDepthSegmenter::run()
 
     // Generate superpixels
     generateSuperpixels(preprocessed_depth_img, preprocessed_normal_img); // preprocessed_label_img, 
+    const bool warmFrame = warm_frame_;
 
     superpixelEnd = std::chrono::steady_clock::now();
     superpixelTimeTaken += std::chrono::duration_cast<std::chrono::microseconds>(superpixelEnd - superpixelBegin).count();
@@ -594,7 +595,9 @@ void SuperpixelDepthSegmenter::run()
                     {"ransac_ms", ransacMs},
                     {"connectivity_ms", lastConnectivityMs_},
                     {"hull_ms", ms(convexHullBegin, convexHullEnd)},
-                    {"segment_total_ms", ms(totalBegin, totalEnd)}};
+                    {"segment_total_ms", ms(totalBegin, totalEnd)},
+                    {"slic_iterations", static_cast<double>(warmFrame ? params_.warm_iterations_ : params_.num_iterations_)},
+                    {"warm_frame", warmFrame ? 1.0 : 0.0}};
     lastStamp_ = lookupTime;
     lastRunOk_ = true;
     // RCLCPP_INFO_STREAM(node_->get_logger(),  "Loop done");
@@ -652,6 +655,10 @@ void SuperpixelDepthSegmenter::visualize()
         timing.hardware_id = std::to_string(lastStamp_.nanoseconds());  // time of the data, for matching
         auto stages = lastStageMs_;
         stages["publish_ms"] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - publishBegin).count();
+        // Parts of publish_ms (not added to the total again: the summaries skip keys ending in _part_ms).
+        stages["regions_part_ms"] = visualizer_->lastRegionsMs;
+        stages["gridmap_part_ms"] = visualizer_->lastGridMapMs;
+        stages["message_part_ms"] = visualizer_->lastMessageMs;
         stages["total_ms"] = stages["segment_total_ms"] + stages["publish_ms"];
         for (const auto & [key, value] : stages)
         {

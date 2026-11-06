@@ -1,3 +1,4 @@
+#include <chrono>
 #include <superpixels/Visualizer.h>
 #include <superpixels/Footprint.h>
 #include <superpixels/RegionMerging.h>
@@ -33,14 +34,14 @@ Visualizer::Visualizer(const SuperpixelParams & params, const rclcpp::Node::Shar
     // colored_centroids_pub_ = nh.advertise<visualization_msgs::msg::MarkerArray>("/superpixels/colored_centroids", 1);
     colored_point_cloud_pub_ = node_->create_publisher<sensor_msgs::msg::PointCloud2>("/superpixels/colored_point_cloud", 1);
     colored_centroids_pub_ = node_->create_publisher<visualization_msgs::msg::MarkerArray>("/superpixels/colored_centroids", 1);
-    terrainPub_ = node_->create_publisher<convex_plane_decomposition_msgs::msg::PlanarTerrain>("/convex_plane_decomposition_ros/planar_terrain", 1);
+    terrainPub_ = node_->create_publisher<convex_plane_decomposition_msgs::msg::PlanarTerrain>("/convex_plane_decomposition_ros/planar_terrain", 5);
 
     localRegionPublisher_ = node_->create_publisher<visualization_msgs::msg::MarkerArray>("/superpixels/planar_regions", 1);
     localRegionNormalPublisher_ = node_->create_publisher<visualization_msgs::msg::MarkerArray>("/superpixels/planar_region_normals", 1);
     localRegionIDPublisher_ = node_->create_publisher<visualization_msgs::msg::MarkerArray>("/superpixels/ids", 1);
 
     elevationMapPublisher_ = node_->create_publisher<grid_map_msgs::msg::GridMap>("/superpixels/elevation_map", 1);
-    superpixelArrayPublisher_ = node_->create_publisher<go2_interface_msgs::msg::SuperpixelArray>("/perception/superpixels", 1);
+    superpixelArrayPublisher_ = node_->create_publisher<go2_interface_msgs::msg::SuperpixelArray>("/perception/superpixels", 5);
 
     setColors();    
 
@@ -234,6 +235,7 @@ void Visualizer::publishPlanarRegions(const cv::Mat & raw_depth_image,
 {
     // RCLCPP_INFO_STREAM(node_->get_logger(), "   [Visualizer::publishPlanarRegions]");
 
+    const auto regionsBegin = std::chrono::steady_clock::now();
     convex_plane_decomposition_msgs::msg::PlanarTerrain terrain_msg;
     go2_interface_msgs::msg::SuperpixelArray superpixel_msg; // filled alongside terrain_msg, same regions
 
@@ -462,6 +464,7 @@ void Visualizer::publishPlanarRegions(const cv::Mat & raw_depth_image,
     // elevationMapPublisher_->publish(std::move(message));
 
 
+    const auto gridMapBegin = std::chrono::steady_clock::now();
     grid_map::GridMap map({"elevation"});
     map.setFrameId({"odom"}); // needs to be odom
     // 1 x 1 too small
@@ -581,6 +584,7 @@ void Visualizer::publishPlanarRegions(const cv::Mat & raw_depth_image,
 
     // grid_map_msgs::msg::GridMap grid_map_msg;
     // grid_map_msg = *grid_map::GridMapRosConverter::toMessage(grid_map);
+    const auto messageBegin = std::chrono::steady_clock::now();
     terrain_msg.gridmap = *grid_map::GridMapRosConverter::toMessage(map);
 
     terrainPub_->publish(terrain_msg);
@@ -589,6 +593,13 @@ void Visualizer::publishPlanarRegions(const cv::Mat & raw_depth_image,
         superpixel_msg.header.frame_id = "odom";
         superpixel_msg.header.stamp = lookupTime;
         superpixelArrayPublisher_->publish(superpixel_msg);
+    }
+    {
+        auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+        const auto messageEnd = std::chrono::steady_clock::now();
+        lastRegionsMs = ms(regionsBegin, gridMapBegin);
+        lastGridMapMs = ms(gridMapBegin, messageBegin);
+        lastMessageMs = ms(messageBegin, messageEnd);
     }
 
     if (localRegionPublisher_->get_subscription_count() > 0 || localRegionNormalPublisher_->get_subscription_count() > 0 ||

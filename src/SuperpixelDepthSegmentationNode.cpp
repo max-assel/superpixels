@@ -40,6 +40,22 @@ int main(int argc, char** argv)
     // Event-driven: segment each new floor image as soon as it (and its floor points) arrive, with no loop
     // rate. A frame that arrives while one is being segmented replaces any older unprocessed one, so the
     // node always works on the latest frame and never segments the same frame twice.
+    // loop_rate_hz > 0 restores the old fixed-rate loop (segment the latest frame at that rate, new or not),
+    // for reference runs of the old configuration.
+    const double loopRate = nodePtr->get_parameter_or<double>("loop_rate_hz", 0.0);
+    if (loopRate > 0.0)
+    {
+        rclcpp::Rate loop_rate(loopRate);
+        while (rclcpp::ok())
+        {
+            superpixel_segmenter.run();
+            if (superpixel_segmenter.lastRunOk())
+                superpixel_segmenter.visualize();
+            rclcpp::spin_some(nodePtr);
+            loop_rate.sleep();
+        }
+        return 0;
+    }
     rclcpp::executors::SingleThreadedExecutor executor;
     executor.add_node(nodePtr);
     while (rclcpp::ok())

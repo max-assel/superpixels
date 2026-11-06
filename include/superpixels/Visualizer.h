@@ -40,6 +40,10 @@ class Visualizer
     public:
         Visualizer(const SuperpixelParams & params, const rclcpp::Node::SharedPtr & node);
 
+        // Stage times (ms) of the last publishPlanarRegions: regions (planes, merging, footprints, insets,
+        // tokens), the 3 cm elevation grid map PlanarTerrain carries, and message conversion + publishing.
+        double lastRegionsMs = 0.0, lastGridMapMs = 0.0, lastMessageMs = 0.0;
+
         ///////////////
         // VISUALIZE //
         ///////////////
