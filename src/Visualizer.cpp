@@ -127,12 +127,18 @@ void Visualizer::visualize(const cv::Mat & depth_image,
     cv::Mat raw_normal_image = raw_normal_img_ptr->image;
 
     // RCLCPP_INFO_STREAM(node_->get_logger(), "       Publishing final depth image");
+    // Debug images and clouds are built only when someone listens (RViz), so visualization neither loads the
+    // machine nor counts as compute in benchmarks.
+    // The header is the frame's time and egocan frame, which publishPlanarRegions reads: always set it.
     fin_depth_img_ptr_->header = raw_depth_img_ptr->header;
     fin_depth_img_ptr_->encoding = raw_depth_img_ptr->encoding;
+    if (fin_depth_img_pub_.getNumSubscribers() > 0)
+    {
     cv::Mat flipped_depth_image;
     cv::flip(depth_image, flipped_depth_image, 1); // flip horizontally
     fin_depth_img_ptr_->image = flipped_depth_image;
     fin_depth_img_pub_.publish(fin_depth_img_ptr_->toImageMsg());
+    }
 
     // RCLCPP_INFO_STREAM(node_->get_logger(), "       Preparing final label image");
     // fin_label_img_ptr_->header = raw_label_img_ptr->header;
@@ -147,6 +153,8 @@ void Visualizer::visualize(const cv::Mat & depth_image,
     // No publishing normal image
 
     // RCLCPP_INFO_STREAM(node_->get_logger(), "       Publishing final colored normal image");
+    if (fin_normal_img_pub_.getNumSubscribers() > 0)
+    {
     fin_normal_img_colored_ptr_->header = raw_normal_img_ptr->header;
     fin_normal_img_colored_ptr_->encoding = "rgb8";
     cv::Mat colored_normal_image = normal_image;
@@ -158,6 +166,7 @@ void Visualizer::visualize(const cv::Mat & depth_image,
     cv::flip(scaled_colored_normal_image, flipped_scaled_colored_normal_image, 1); // flip horizontally
     fin_normal_img_colored_ptr_->image = flipped_scaled_colored_normal_image;
     fin_normal_img_pub_.publish(fin_normal_img_colored_ptr_->toImageMsg());
+    }
 
     // cv::Mat color_depth_image = cv::Mat(depth_image.size(), CV_8UC3, cv::Scalar(0, 0, 0));
     // convertDepthImageToColor(color_depth_image, depth_image);
@@ -166,7 +175,8 @@ void Visualizer::visualize(const cv::Mat & depth_image,
 
     // colorClusters(color_depth_image, clusters);
 
-    colorClusterPointCloud(depth_image, clusters);
+    if (colored_point_cloud_pub_->get_subscription_count() > 0)
+        colorClusterPointCloud(depth_image, clusters);
 
     // colorCentroids(centers, center_counts);
 
@@ -522,8 +532,11 @@ void Visualizer::publishPlanarRegions(const cv::Mat & raw_depth_image,
 
     map.setTimestamp(time.nanoseconds());
     std::unique_ptr<grid_map_msgs::msg::GridMap> message;
-    message = grid_map::GridMapRosConverter::toMessage(map);
-    elevationMapPublisher_->publish(std::move(message));
+    if (elevationMapPublisher_->get_subscription_count() > 0)
+    {
+        message = grid_map::GridMapRosConverter::toMessage(map);
+        elevationMapPublisher_->publish(std::move(message));
+    }
 
     // const std::string elevationLayer{"elevation"};
     // const std::string frameId = "egocan_stabilized"; // need to stabilized?
@@ -578,7 +591,9 @@ void Visualizer::publishPlanarRegions(const cv::Mat & raw_depth_image,
         superpixelArrayPublisher_->publish(superpixel_msg);
     }
 
-    visualizePlanarRegions(terrain_msg);
+    if (localRegionPublisher_->get_subscription_count() > 0 || localRegionNormalPublisher_->get_subscription_count() > 0 ||
+        localRegionIDPublisher_->get_subscription_count() > 0)
+        visualizePlanarRegions(terrain_msg);
 }
 
 

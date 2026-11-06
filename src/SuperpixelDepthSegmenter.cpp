@@ -323,8 +323,23 @@ void SuperpixelDepthSegmenter::allImageCallback(const sensor_msgs::msg::Image::C
     raw_depth_img_msg_ = depth_image_msg;
     // raw_label_img_msg_ = label_image_msg;
     raw_normal_img_msg_ = normal_image_msg;
+    newFrame_ = true;
+    newFrameArrival_ = std::chrono::steady_clock::now();
 
     return;
+}
+
+bool SuperpixelDepthSegmenter::frameReady()
+{
+    std::lock_guard<std::mutex> lock(img_mutex_);
+    if (!newFrame_ || raw_depth_img_msg_ == nullptr)
+        return false;
+    if (!params_.use_floor_points_)
+        return true;
+    // The floor points come on their own topic, published with the floor image; give them up to 50 ms.
+    const int64_t stamp = rclcpp::Time(raw_depth_img_msg_->header.stamp).nanoseconds();
+    return floor_points_msgs_.count(stamp) > 0 ||
+           std::chrono::steady_clock::now() - newFrameArrival_ > std::chrono::milliseconds(50);
 }
 
 bool SuperpixelDepthSegmenter::notReceivedDepthImage()
@@ -365,6 +380,7 @@ void SuperpixelDepthSegmenter::run()
     // RCLCPP_INFO_STREAM(node_->get_logger(), "[SuperpixelDepthSegmenter::run]");
 
     totalBegin = std::chrono::steady_clock::now();
+    lastRunOk_ = false;
 
     std::lock_guard<std::mutex> lock(img_mutex_);
 
@@ -378,6 +394,7 @@ void SuperpixelDepthSegmenter::run()
         // RCLCPP_INFO_STREAM(node_->get_logger(), "Received all images, proceeding with segmentation.");
     // }
  
+    newFrame_ = false;  // this frame is consumed, whether or not it can be segmented
     rclcpp::Time lookupTime = raw_depth_img_msg_->header.stamp;
     std::string egocan_frame = raw_depth_img_msg_->header.frame_id;
     const float ransacBefore = ransacTimeTaken;
@@ -579,6 +596,7 @@ void SuperpixelDepthSegmenter::run()
                     {"hull_ms", ms(convexHullBegin, convexHullEnd)},
                     {"segment_total_ms", ms(totalBegin, totalEnd)}};
     lastStamp_ = lookupTime;
+    lastRunOk_ = true;
     // RCLCPP_INFO_STREAM(node_->get_logger(),  "Loop done");
 
     return;

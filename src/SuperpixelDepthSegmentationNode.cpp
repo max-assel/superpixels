@@ -12,7 +12,6 @@ int main(int argc, char** argv)
                                                                 .allow_undeclared_parameters(true)
                                                                 .automatically_declare_parameters_from_overrides(true));
 
-    rclcpp::Rate loop_rate(30.0); // 30 Hz
 
     // std::string config_path;
     // config_path = nodePtr->get_parameter("config_path").as_string();
@@ -38,18 +37,23 @@ int main(int argc, char** argv)
     //     RCLCPP_INFO_STREAM(nodePtr->get_logger(), "Terrain receiver is disabled. Will not visualize regions.");
     // }
 
+    // Event-driven: segment each new floor image as soon as it (and its floor points) arrive, with no loop
+    // rate. A frame that arrives while one is being segmented replaces any older unprocessed one, so the
+    // node always works on the latest frame and never segments the same frame twice.
+    rclcpp::executors::SingleThreadedExecutor executor;
+    executor.add_node(nodePtr);
     while (rclcpp::ok())
     {
-        // Do something
+        executor.spin_once(std::chrono::milliseconds(5));
+        executor.spin_some();
+        if (!superpixel_segmenter.frameReady())
+            continue;
+
         superpixel_segmenter.run();
 
-        // Visualize outputs
-        superpixel_segmenter.visualize();
-
-        // superpixel_segmenter.log();
-
-        rclcpp::spin_some(nodePtr);
-        loop_rate.sleep();
+        // Publish outputs (regions, tokens; debug images only with subscribers)
+        if (superpixel_segmenter.lastRunOk())
+            superpixel_segmenter.visualize();
     }
     return 0;
 }

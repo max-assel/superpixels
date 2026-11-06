@@ -48,6 +48,13 @@ class SuperpixelDepthSegmenter
         /////////////
         void run();
 
+        // Event-driven processing: true once a floor image not yet segmented has arrived and its floor
+        // points (with use_floor_points) have arrived too, or have been waited for long enough.
+        bool frameReady();
+
+        // Whether the last run() segmented its frame (it returns early without TF or images).
+        bool lastRunOk() const { return lastRunOk_; }
+
         void log();
 
         void visualize();
@@ -131,6 +138,9 @@ class SuperpixelDepthSegmenter
         // Egocan floor points by stamp (use_floor_points), matched to the floor image in run()
         rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr floor_points_sub_;
         std::map<int64_t, sensor_msgs::msg::Image::ConstSharedPtr> floor_points_msgs_;
+        bool lastRunOk_ = false;
+        bool newFrame_ = false;                                   // a floor image arrived since the last run()
+        std::chrono::steady_clock::time_point newFrameArrival_;  // when it arrived (wall clock)
         int floor_points_misses_ = 0;
 
         // Image message pointers
