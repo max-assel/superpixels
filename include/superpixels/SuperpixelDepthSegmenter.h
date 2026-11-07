@@ -1,5 +1,6 @@
 #pragma once
 
+#include <deque>
 #include <map>
 #include <diagnostic_msgs/msg/diagnostic_status.hpp>
 
@@ -139,8 +140,15 @@ class SuperpixelDepthSegmenter
         rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr floor_points_sub_;
         std::map<int64_t, sensor_msgs::msg::Image::ConstSharedPtr> floor_points_msgs_;
         bool lastRunOk_ = false;
-        bool newFrame_ = false;                                   // a floor image arrived since the last run()
-        std::chrono::steady_clock::time_point newFrameArrival_;  // when it arrived (wall clock)
+        // Floor images (with normals) not yet segmented, oldest first, at most frameQueueSize_: frames that
+        // arrive together (bursts) are all segmented in order, as elevation mapping fuses its queued frames.
+        struct PendingFrame
+        {
+            sensor_msgs::msg::Image::ConstSharedPtr depth, normals;
+            std::chrono::steady_clock::time_point arrival;  // wall clock
+        };
+        std::deque<PendingFrame> pending_;
+        size_t frameQueueSize_ = 3;
         int floor_points_misses_ = 0;
 
         // Image message pointers

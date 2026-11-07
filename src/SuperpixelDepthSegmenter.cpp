@@ -39,6 +39,7 @@ SuperpixelDepthSegmenter::SuperpixelDepthSegmenter(const rclcpp::Node::SharedPtr
     params_.step_ = sqrt(num_pixels / (double) params_.num_superpixels_); // superpixel grid interval
     params_.warm_start_ = node_->get_parameter("warm_start").as_bool();
     params_.warm_iterations_ = node_->get_parameter_or<int>("warm_iterations", 3);
+    frameQueueSize_ = static_cast<size_t>(std::max(1, node_->get_parameter_or<int>("frame_queue_size", 3)));
     params_.warm_max_depth_change_ = node_->get_parameter_or<double>("warm_max_depth_change", 0.05);
     params_.constraint_ = node_->get_parameter("constraint").as_bool();
     params_.ransac_ = node_->get_parameter("ransac").as_bool();
@@ -320,11 +321,9 @@ void SuperpixelDepthSegmenter::allImageCallback(const sensor_msgs::msg::Image::C
     // RCLCPP_INFO_STREAM(node_->get_logger(), "[SuperpixelDepthSegmenter::allImageCallback]");
     // RCLCPP_INFO_STREAM(node_->get_logger(), "       time stamp: " << depth_image_msg->header.stamp.sec << "." << depth_image_msg->header.stamp.nanosec);
 
-    raw_depth_img_msg_ = depth_image_msg;
-    // raw_label_img_msg_ = label_image_msg;
-    raw_normal_img_msg_ = normal_image_msg;
-    newFrame_ = true;
-    newFrameArrival_ = std::chrono::steady_clock::now();
+    pending_.push_back({depth_image_msg, normal_image_msg, std::chrono::steady_clock::now()});
+    while (pending_.size() > frameQueueSize_)
+        pending_.pop_front();  // the oldest unprocessed frame is dropped
 
     return;
 }
@@ -332,14 +331,14 @@ void SuperpixelDepthSegmenter::allImageCallback(const sensor_msgs::msg::Image::C
 bool SuperpixelDepthSegmenter::frameReady()
 {
     std::lock_guard<std::mutex> lock(img_mutex_);
-    if (!newFrame_ || raw_depth_img_msg_ == nullptr)
+    if (pending_.empty())
         return false;
     if (!params_.use_floor_points_)
         return true;
     // The floor points come on their own topic, published with the floor image; give them up to 200 ms.
-    const int64_t stamp = rclcpp::Time(raw_depth_img_msg_->header.stamp).nanoseconds();
+    const int64_t stamp = rclcpp::Time(pending_.front().depth->header.stamp).nanoseconds();
     return floor_points_msgs_.count(stamp) > 0 ||
-           std::chrono::steady_clock::now() - newFrameArrival_ > std::chrono::milliseconds(200);
+           std::chrono::steady_clock::now() - pending_.front().arrival > std::chrono::milliseconds(200);
 }
 
 bool SuperpixelDepthSegmenter::notReceivedDepthImage()
@@ -384,6 +383,15 @@ void SuperpixelDepthSegmenter::run()
 
     std::lock_guard<std::mutex> lock(img_mutex_);
 
+    // The oldest pending frame is consumed, whether or not it can be segmented. Without one (the fixed-rate
+    // loop of the old configuration) the last frame is segmented again.
+    if (!pending_.empty())
+    {
+        raw_depth_img_msg_ = pending_.front().depth;
+        raw_normal_img_msg_ = pending_.front().normals;
+        pending_.pop_front();
+    }
+
     if (notReceivedImage())
     {
         RCLCPP_WARN_STREAM(node_->get_logger(), "Not ready to segment, no images received yet.");
@@ -394,7 +402,6 @@ void SuperpixelDepthSegmenter::run()
         // RCLCPP_INFO_STREAM(node_->get_logger(), "Received all images, proceeding with segmentation.");
     // }
  
-    newFrame_ = false;  // this frame is consumed, whether or not it can be segmented
     rclcpp::Time lookupTime = raw_depth_img_msg_->header.stamp;
     std::string egocan_frame = raw_depth_img_msg_->header.frame_id;
     const float ransacBefore = ransacTimeTaken;
