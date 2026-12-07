@@ -123,6 +123,7 @@ class Visualizer
         rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr localRegionNormalPublisher_;
         rclcpp::Publisher<grid_map_msgs::msg::GridMap>::SharedPtr elevationMapPublisher_;
         rclcpp::Publisher<go2_interface_msgs::msg::SuperpixelArray>::SharedPtr superpixelArrayPublisher_;
+        rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr superpixelPointsPublisher_; // debug, publish_superpixel_points
         
         int priorPlanarRegionsSize = 0;
         int priorPlanarRegionsNormalSize = 0;

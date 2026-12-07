@@ -39,6 +39,8 @@ struct SuperpixelParams
     bool ransac_ = true; // Refine normals via RANSAC
     bool snapping_ = false; // Snap clusters to nearest actual pixel
     bool publish_superpixel_array_ = false; // Publish SuperpixelArray tokens for the learned policy and evaluator
+    bool footprint_hull_ = false; // SuperpixelArray hulls from each superpixel's footprint (Footprint.h footprintHull) instead of all its points; PlanarTerrain unchanged
+    bool publish_superpixel_points_ = false; // Debug: each superpixel's hull points (odom, intensity = superpixel id) on /perception/superpixel_points
 
     // Connectivity enforcement after the SLIC iterations
     bool connectivity_ = false; // Split clusters into parts connected in the image and in 3D

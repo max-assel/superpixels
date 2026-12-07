@@ -45,6 +45,9 @@ SuperpixelDepthSegmenter::SuperpixelDepthSegmenter(const rclcpp::Node::SharedPtr
     params_.ransac_ = node_->get_parameter("ransac").as_bool();
     params_.snapping_ = node_->get_parameter("snapping").as_bool();
     params_.publish_superpixel_array_ = node_->get_parameter_or<bool>("publish_superpixel_array", false);
+    params_.publish_superpixel_points_ = node_->get_parameter_or<bool>("publish_superpixel_points", false);
+    params_.footprint_hull_ = node_->get_parameter_or<bool>("footprint_hull", false);
+    RCLCPP_INFO_STREAM(node_->get_logger(), "       footprint_hull_: " << params_.footprint_hull_);
     params_.connectivity_ = node_->get_parameter_or<bool>("connectivity", false);
     params_.connectivity_max_edge_dist_ = node_->get_parameter_or<double>("connectivity_max_edge_dist", 0.03);
     params_.connectivity_min_fragment_frac_ = node_->get_parameter_or<double>("connectivity_min_fragment_frac", 0.25);

@@ -42,6 +42,8 @@ Visualizer::Visualizer(const SuperpixelParams & params, const rclcpp::Node::Shar
 
     elevationMapPublisher_ = node_->create_publisher<grid_map_msgs::msg::GridMap>("/superpixels/elevation_map", 1);
     superpixelArrayPublisher_ = node_->create_publisher<go2_interface_msgs::msg::SuperpixelArray>("/perception/superpixels", 5);
+    if (params_.publish_superpixel_points_)
+        superpixelPointsPublisher_ = node_->create_publisher<sensor_msgs::msg::PointCloud2>("/perception/superpixel_points", 5);
 
     setColors();    
 
@@ -238,6 +240,8 @@ void Visualizer::publishPlanarRegions(const cv::Mat & raw_depth_image,
     const auto regionsBegin = std::chrono::steady_clock::now();
     convex_plane_decomposition_msgs::msg::PlanarTerrain terrain_msg;
     go2_interface_msgs::msg::SuperpixelArray superpixel_msg; // filled alongside terrain_msg, same regions
+    // Debug (publish_superpixel_points): the in-plane points each superpixel's hull is built from, in odom, intensity = superpixel id.
+    pcl::PointCloud<pcl::PointXYZI> superpixel_points_cloud;
 
     rclcpp::Time lookupTime = fin_depth_img_ptr_->header.stamp;
     std::string egocan_frame = fin_depth_img_ptr_->header.frame_id;
@@ -334,12 +338,30 @@ void Visualizer::publishPlanarRegions(const cv::Mat & raw_depth_image,
         // RCLCPP_INFO_STREAM(node_->get_logger(), "                         " << region.transformPlaneToWorld.linear().row(2));
 
 
-        // The token carries the hull, so it is published whether or not a PlanarTerrain region is.
+        // The SuperpixelArray entry carries the hull, so it is published whether or not a PlanarTerrain region is.
+        // With footprint_hull, the hull is the footprint's (strays the footprint drops do not stretch it); the point
+        // hull stays for everything else (coplanar merging's adjacency, hull-based regions) and is the fallback
+        // when the footprint is empty.
         if (params_.publish_superpixel_array_)
         {
+            std::vector<Eigen::Vector2d> footprint_hull;
+            if (params_.footprint_hull_)
+                footprint_hull = footprintHull(superpixel_projections[i], params_);
             superpixel_msg.superpixels.push_back(
                 toSuperpixelMsg(centers[i].size() > 6 ? (size_t) centers[i][6] : i, region.transformPlaneToWorld,
-                                superpixel_convex_hulls[i], center_counts[i]));
+                                footprint_hull.empty() ? superpixel_convex_hulls[i] : footprint_hull, center_counts[i]));
+            if (params_.publish_superpixel_points_)
+            {
+                const Eigen::Isometry3d & T = region.transformPlaneToWorld;
+                const float id = static_cast<float>(superpixel_msg.superpixels.back().id);
+                for (const Eigen::Vector2d & q : superpixel_projections[i])
+                {
+                    const Eigen::Vector3d p = T.translation() + T.linear().leftCols<2>() * q;
+                    pcl::PointXYZI pt;
+                    pt.x = p.x(); pt.y = p.y(); pt.z = p.z(); pt.intensity = id;
+                    superpixel_points_cloud.push_back(pt);
+                }
+            }
         }
 
         if (merge)
@@ -593,6 +615,13 @@ void Visualizer::publishPlanarRegions(const cv::Mat & raw_depth_image,
         superpixel_msg.header.frame_id = "odom";
         superpixel_msg.header.stamp = lookupTime;
         superpixelArrayPublisher_->publish(superpixel_msg);
+        if (superpixelPointsPublisher_)
+        {
+            sensor_msgs::msg::PointCloud2 cloud_msg;
+            pcl::toROSMsg(superpixel_points_cloud, cloud_msg);
+            cloud_msg.header = superpixel_msg.header;
+            superpixelPointsPublisher_->publish(cloud_msg);
+        }
     }
     {
         auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };

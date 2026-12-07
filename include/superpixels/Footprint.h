@@ -22,3 +22,11 @@
 */
 std::vector<convex_plane_decomposition::BoundaryWithInset> regionFootprints(const std::vector<Eigen::Vector2d> & points,
                                                                             const SuperpixelParams & params);
+
+/*
+*   Convex hull of a region's footprint: of the parts a foot fits in (the ones regionFootprints returns), or of
+*   every part if no foot fits anywhere. Built from the same closed and opened mask, so lone points and thin trails
+*   of sparse points, which the opening removes, do not stretch it as they stretch the hull of the points.
+*   Counterclockwise, in the region plane; empty if the mask is empty (the caller keeps the point hull).
+*/
+std::vector<Eigen::Vector2d> footprintHull(const std::vector<Eigen::Vector2d> & points, const SuperpixelParams & params);
