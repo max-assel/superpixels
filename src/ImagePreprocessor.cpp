@@ -33,7 +33,7 @@ void ImagePreprocessor::cleanImages(const cv::Mat & raw_depth_img,
     {
         for (int c = 0; c < cleaned_depth_img.cols; c++)
         {
-            if (isPixelValid(raw_depth_img, raw_normal_img, cv::Point(c, r), params_.k_c_)) // raw_label_img, 
+            if (isPixelValid(raw_depth_img, raw_normal_img, cv::Point(c, r), params_.k_c_, params_.pixel_tilt_check_)) // raw_label_img, 
             {
 
                 float depth = raw_depth_img.at<float>(r, c);

@@ -39,6 +39,8 @@ struct SuperpixelParams
     bool ransac_ = true; // Refine normals via RANSAC
     bool snapping_ = false; // Snap clusters to nearest actual pixel
     bool publish_superpixel_array_ = false; // Publish SuperpixelArray tokens for the learned policy and evaluator
+    bool pixel_tilt_check_ = true; // Drop pixels whose own normal is more than ~25.8 deg from vertical; false = keep them and leave steep surfaces to the region check on the RANSAC normal (isClusterCentroidValid)
+    bool debug_pixel_counts_ = false; // Add per-step counts of real valid pixels kept (clean, SLIC, connectivity, hull) to /perception/timing
     bool footprint_hull_ = false; // SuperpixelArray hulls from each superpixel's footprint (Footprint.h footprintHull) instead of all its points; PlanarTerrain unchanged
     bool publish_superpixel_points_ = false; // Debug: each superpixel's hull points (odom, intensity = superpixel id) on /perception/superpixel_points
 
@@ -161,7 +163,8 @@ inline bool isPixelValid(const cv::Mat & depth_image,
                             // const cv::Mat & label_image,
                             const cv::Mat & normal_image,
                             const cv::Point & pixel,
-                            const int & k_c)
+                            const int & k_c,
+                            const bool check_tilt = true)
 {
     //////////////////
     // IMAGE BOUNDS //
@@ -216,9 +219,10 @@ inline bool isPixelValid(const cv::Mat & depth_image,
         return false;
     }
 
-    // only considering normals pointing upwards
+    // only considering normals pointing upwards (check_tilt false: steep surfaces are left to
+    // the region check on the RANSAC normal, isClusterCentroidValid; see pixel_tilt_check_)
     cv::Vec3f ideal_normal = cv::Vec3f(0, -1.0, 0);
-    if ( std::abs( normal.dot(ideal_normal) ) < 0.90 )
+    if ( check_tilt && std::abs( normal.dot(ideal_normal) ) < 0.90 )
     {
         // RCLCPP_WARN_STREAM(node_->get_logger(), "Passing depth check but failing normal check.");
         return false;

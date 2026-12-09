@@ -47,6 +47,9 @@ SuperpixelDepthSegmenter::SuperpixelDepthSegmenter(const rclcpp::Node::SharedPtr
     params_.publish_superpixel_array_ = node_->get_parameter_or<bool>("publish_superpixel_array", false);
     params_.publish_superpixel_points_ = node_->get_parameter_or<bool>("publish_superpixel_points", false);
     params_.footprint_hull_ = node_->get_parameter_or<bool>("footprint_hull", false);
+    params_.debug_pixel_counts_ = node_->get_parameter_or<bool>("debug_pixel_counts", false);
+    params_.pixel_tilt_check_ = node_->get_parameter_or<bool>("pixel_tilt_check", true);
+    RCLCPP_INFO_STREAM(node_->get_logger(), "       pixel_tilt_check_: " << params_.pixel_tilt_check_);
     RCLCPP_INFO_STREAM(node_->get_logger(), "       footprint_hull_: " << params_.footprint_hull_);
     params_.connectivity_ = node_->get_parameter_or<bool>("connectivity", false);
     params_.connectivity_max_edge_dist_ = node_->get_parameter_or<double>("connectivity_max_edge_dist", 0.03);
@@ -493,6 +496,13 @@ void SuperpixelDepthSegmenter::run()
 
     // RCLCPP_INFO_STREAM(node_->get_logger(), " after cleaning, (480, 480) is: " << cleaned_depth_img.at<float>(480, 480));
 
+    if (params_.debug_pixel_counts_)
+    {
+        lastCounts_.clear();
+        realMask_ = cleaned_depth_img > 0;
+        lastCounts_["px_valid"] = cv::countNonZero(realMask_);
+        lastCounts_["px_floor"] = cv::countNonZero(raw_depth_img > 1e-6);  // any depth, before the validity check
+    }
     cleanEnd = std::chrono::steady_clock::now();
     cleanTimeTaken += std::chrono::duration_cast<std::chrono::microseconds>(cleanEnd - cleanBegin).count();
     numberOfCleanCalls++;
@@ -569,6 +579,7 @@ void SuperpixelDepthSegmenter::run()
     // double superpixel_total_time_sec = 1.0e-6 * superpixel_total_time;
 
     // Calculate convex hulls
+    const size_t clustersBeforeHull = centers_.size();
     convexHullBegin = std::chrono::steady_clock::now();
     convexHullifier_->run(centers_, center_counts_, superpixels_, superpixel_projections_, 
                             superpixel_convex_hulls_, egocan_to_region_rotations_, preprocessed_depth_img);
@@ -608,6 +619,18 @@ void SuperpixelDepthSegmenter::run()
                     {"segment_total_ms", ms(totalBegin, totalEnd)},
                     {"slic_iterations", static_cast<double>(warmFrame ? params_.warm_iterations_ : params_.num_iterations_)},
                     {"warm_frame", warmFrame ? 1.0 : 0.0}};
+    if (params_.debug_pixel_counts_)
+    {
+        double hulled = 0.0;
+        for (const auto & pixels : superpixels_)
+            for (const auto & p : pixels)
+                hulled += realMask_.at<uint8_t>(p.y, p.x) ? 1.0 : 0.0;
+        lastCounts_["px_hull"] = hulled;  // in superpixels that survive the hull step (>= 10 points, centroid valid)
+        lastCounts_["clusters"] = static_cast<double>(clustersBeforeHull);
+        lastCounts_["clusters_hull"] = static_cast<double>(centers_.size());
+        for (const auto & kv : lastCounts_)
+            lastStageMs_[kv.first] = kv.second;
+    }
     lastStamp_ = lookupTime;
     lastRunOk_ = true;
     // RCLCPP_INFO_STREAM(node_->get_logger(),  "Loop done");
@@ -734,7 +757,7 @@ bool SuperpixelDepthSegmenter::seedCenter(const cv::Mat & depth_image, const cv:
 {
     /* Move to the local centroid; skip if it is not a valid pixel. */
     const cv::Point seed = findCentroid(depth_image, normal_image, grid_point); // label_image,
-    if (!isPixelValid(depth_image, normal_image, seed, params_.k_c_)) // label_image,
+    if (!isPixelValid(depth_image, normal_image, seed, params_.k_c_, params_.pixel_tilt_check_)) // label_image,
         return false;
     const float depth = depth_image.at<float>(seed.y, seed.x);
     const cv::Vec3f normal = normal_image.at<cv::Vec3f>(seed.y, seed.x);
@@ -763,7 +786,7 @@ void SuperpixelDepthSegmenter::warmStartCenters(const cv::Mat & depth_image, con
             continue;  // not below the camera any more
         const cv::Point pixel(static_cast<int>(std::floor(p.x() * scale / p.y() + params_.k_c_ / 2)),
                               static_cast<int>(std::floor(p.z() * scale / p.y() + params_.k_c_ / 2)));
-        if (!isPixelValid(depth_image, normal_image, pixel, params_.k_c_))
+        if (!isPixelValid(depth_image, normal_image, pixel, params_.k_c_, params_.pixel_tilt_check_))
             continue;
         const float depth = depth_image.at<float>(pixel.y, pixel.x);
         if (std::abs(depth - p.y()) > params_.warm_max_depth_change_)
@@ -842,7 +865,7 @@ cv::Point SuperpixelDepthSegmenter::findCentroid(const cv::Mat & depth_image,
             {
                 cv::Point current(c, r);
 
-                if (!isPixelValid(depth_image, normal_image, current, params_.k_c_)) // label_image, 
+                if (!isPixelValid(depth_image, normal_image, current, params_.k_c_, params_.pixel_tilt_check_)) // label_image, 
                 {
                     continue;
                 } else
@@ -875,7 +898,7 @@ cv::Point SuperpixelDepthSegmenter::findCentroid(const cv::Mat & depth_image,
             {
                 cv::Point current(c, r);
 
-                if (!isPixelValid(depth_image, normal_image, current, params_.k_c_)) // label_image, 
+                if (!isPixelValid(depth_image, normal_image, current, params_.k_c_, params_.pixel_tilt_check_)) // label_image, 
                 {
                     continue;
                 } else
@@ -928,7 +951,7 @@ cv::Point SuperpixelDepthSegmenter::findLocalMinimum(const cv::Mat & depth_image
                 //                    pow(color.val[1] - center_color.val[1], 2) +
                 //                    pow(color.val[2] - center_color.val[2], 2));
 
-                if (!isPixelValid(depth_image, normal_image, current, params_.k_c_)) // label_image, 
+                if (!isPixelValid(depth_image, normal_image, current, params_.k_c_, params_.pixel_tilt_check_)) // label_image, 
                 {
                     continue;
                 } else
@@ -1206,6 +1229,14 @@ void SuperpixelDepthSegmenter::enforceConnectivity(const cv::Mat & depth_image)
                         << merged << " merged, " << created << " new clusters, " << dropped << " dropped");
 }
 
+/* debug_pixel_counts: real (non-filled) valid pixels currently assigned to a cluster. */
+double SuperpixelDepthSegmenter::countRealLabeled() const
+{
+    if (realMask_.empty())
+        return 0.0;
+    return static_cast<double>(cv::countNonZero((clusters_ >= 0) & realMask_));
+}
+
 void SuperpixelDepthSegmenter::generateSuperpixels(const cv::Mat & depth_image,
                                                     // const cv::Mat & label_image,
                                                     const cv::Mat & normal_image)
@@ -1244,7 +1275,7 @@ void SuperpixelDepthSegmenter::generateSuperpixels(const cv::Mat & depth_image,
                 for (int c = centers_[j][0] - params_.step_; c < centers_[j][0] + params_.step_; c++) 
                 {                
                     current = cv::Point(c, r);
-                    if (isPixelValid(depth_image, normal_image, current, params_.k_c_)) 
+                    if (isPixelValid(depth_image, normal_image, current, params_.k_c_, params_.pixel_tilt_check_)) 
                     {
                         depth = depth_image.at<float>(r, c);
                         normal = normal_image.at<cv::Vec3f>(r, c);
@@ -1269,6 +1300,8 @@ void SuperpixelDepthSegmenter::generateSuperpixels(const cv::Mat & depth_image,
         updateCenters(depth_image, normal_image);
     }
 
+    if (params_.debug_pixel_counts_)
+        lastCounts_["px_slic"] = countRealLabeled();
     if (params_.connectivity_)
     {
         const auto connectivityBegin = std::chrono::steady_clock::now();
@@ -1276,6 +1309,8 @@ void SuperpixelDepthSegmenter::generateSuperpixels(const cv::Mat & depth_image,
         updateCenters(depth_image, normal_image);
         lastConnectivityMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - connectivityBegin).count();
     }
+    if (params_.debug_pixel_counts_)
+        lastCounts_["px_connectivity"] = countRealLabeled();
 
     // RCLCPP_INFO_STREAM(node_->get_logger(), "       centers:");
     // for (int j = 0; j < center_counts_.size(); j++)
@@ -1428,7 +1463,7 @@ cv::Point SuperpixelDepthSegmenter::findClosestPixel(const int & center_idx,
             {
                 cv::Point current(center.x + j, center.y + i);
 
-                if (isPixelValid(depth_image, normal_image, current, params_.k_c_) && // label_image, 
+                if (isPixelValid(depth_image, normal_image, current, params_.k_c_, params_.pixel_tilt_check_) && // label_image, 
                     clusters_.at<int>(current.y, current.x) == center_idx)
                 {
                     new_center = current;

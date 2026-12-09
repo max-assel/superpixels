@@ -165,6 +165,10 @@ class SuperpixelDepthSegmenter
 
         // Per-frame stage times (ms) of the last run(), published with the regions on /perception/timing
         std::map<std::string, double> lastStageMs_;
+        // debug_pixel_counts: real (non-filled) valid pixels left after each step, added to the timing message
+        cv::Mat realMask_;
+        std::map<std::string, double> lastCounts_;
+        double countRealLabeled() const;
         rclcpp::Time lastStamp_{0, 0, RCL_ROS_TIME};
         double lastConnectivityMs_ = 0.0;
 
