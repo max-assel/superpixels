@@ -148,6 +148,7 @@ class SuperpixelDepthSegmenter
             std::chrono::steady_clock::time_point arrival;  // wall clock
         };
         std::deque<PendingFrame> pending_;
+        std::chrono::steady_clock::time_point lastArrival_{};  // arrival of the frame being segmented (hop timing)
         size_t frameQueueSize_ = 3;
         int floor_points_misses_ = 0;
 

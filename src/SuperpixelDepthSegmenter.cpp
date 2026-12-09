@@ -395,6 +395,7 @@ void SuperpixelDepthSegmenter::run()
     {
         raw_depth_img_msg_ = pending_.front().depth;
         raw_normal_img_msg_ = pending_.front().normals;
+        lastArrival_ = pending_.front().arrival;  // when the synchronizer delivered this frame (hop timing)
         pending_.pop_front();
     }
 
@@ -699,6 +700,18 @@ void SuperpixelDepthSegmenter::visualize()
             kv.key = key;
             kv.value = std::to_string(value);
             timing.values.push_back(kv);
+        }
+        // Hop timing (benchmarking): monotonic end of this stage's work and its start (end - total_ms), so the evaluator
+        // can chain stages by the data's stamp and split latency into compute, waiting and transport.
+        {
+            const double t_end_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            for (const auto & [key, value] : {std::make_pair("t_end_ms", t_end_ms), std::make_pair("t_begin_ms", std::chrono::duration<double, std::milli>(totalBegin.time_since_epoch()).count()), std::make_pair("t_recv_ms", std::chrono::duration<double, std::milli>(lastArrival_.time_since_epoch()).count())})
+            {
+                diagnostic_msgs::msg::KeyValue kv;
+                kv.key = key;
+                kv.value = std::to_string(value);
+                timing.values.push_back(kv);
+            }
         }
         timingPub_->publish(timing);
     }
