@@ -98,6 +98,10 @@ class SuperpixelDepthSegmenter
                                 const cv::Vec3f & normal,
                                 const cv::Point & pixel);
 
+        // use_normals false: least-squares plane normal (normalize(a, -1, c) of y = a x + b + c z, the RANSAC
+        // convention) through the valid pixels within radius of a seed, or straight up if there are too few.
+        cv::Vec3f fitSeedNormal(const cv::Mat & depth_image, const cv::Mat & normal_image, const cv::Point & seed, int radius);
+
         cv::Vec3f ransac(const std::vector<cv::Point> & pixels, const cv::Mat & depth_image, const cv::Vec3f & og_normal);
 
         // void dilate_img(const cv::Mat & image, cv::Mat & dilated_image);
@@ -226,6 +230,9 @@ class SuperpixelDepthSegmenter
 
         cv::Mat preprocessed_depth_img = cv::Mat();
         cv::Mat preprocessed_normal_img = cv::Mat(); // preprocessed_label_img, 
+        // use_normals false: a constant up vector in place of the normal image, so the shared image steps
+        // (validity, cleaning, dilation, visualization) run unchanged; nothing reads it as a normal.
+        cv::Mat placeholder_normal_img_ = cv::Mat();
 
         SuperpixelParams params_;
 

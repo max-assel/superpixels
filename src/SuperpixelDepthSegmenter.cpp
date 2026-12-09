@@ -3,6 +3,37 @@
 #include <algorithm>
 #include <map>
 
+namespace
+{
+// Least-squares plane y = a x + b + c z (the RANSAC convention, egocan frame: y is the depth below the camera)
+// from running sums; normal() is normalize(a, -1, c), pointing up.
+struct PlaneSums
+{
+    double xx = 0, xz = 0, zz = 0, x = 0, z = 0, xy = 0, zy = 0, y = 0;
+    int n = 0;
+    void add(const cv::Vec3f & p)
+    {
+        xx += p[0] * p[0]; xz += p[0] * p[2]; zz += p[2] * p[2]; x += p[0]; z += p[2];
+        xy += p[0] * p[1]; zy += p[2] * p[1]; y += p[1]; n++;
+    }
+    bool normal(cv::Vec3f & out) const
+    {
+        if (n < 3) return false;
+        Eigen::Matrix3d A;
+        A << xx, x, xz,
+             x, n, z,
+             xz, z, zz;
+        const Eigen::Vector3d b(xy, y, zy);
+        Eigen::FullPivLU<Eigen::Matrix3d> lu(A);
+        if (lu.rank() < 3) return false;
+        const Eigen::Vector3d sol = lu.solve(b);
+        const cv::Vec3f v(sol(0), -1.0f, sol(2));
+        out = v / cv::norm(v);
+        return std::isfinite(out[0]) && std::isfinite(out[2]);
+    }
+};
+}  // namespace
+
 // , const std::string & config_path
 SuperpixelDepthSegmenter::SuperpixelDepthSegmenter(const rclcpp::Node::SharedPtr & node)
 {
@@ -49,6 +80,8 @@ SuperpixelDepthSegmenter::SuperpixelDepthSegmenter(const rclcpp::Node::SharedPtr
     params_.footprint_hull_ = node_->get_parameter_or<bool>("footprint_hull", false);
     params_.debug_pixel_counts_ = node_->get_parameter_or<bool>("debug_pixel_counts", false);
     params_.pixel_tilt_check_ = node_->get_parameter_or<bool>("pixel_tilt_check", true);
+    params_.use_normals_ = node_->get_parameter_or<bool>("use_normals", true);
+    RCLCPP_INFO_STREAM(node_->get_logger(), "       use_normals_: " << params_.use_normals_);
     RCLCPP_INFO_STREAM(node_->get_logger(), "       pixel_tilt_check_: " << params_.pixel_tilt_check_);
     RCLCPP_INFO_STREAM(node_->get_logger(), "       footprint_hull_: " << params_.footprint_hull_);
     params_.connectivity_ = node_->get_parameter_or<bool>("connectivity", false);
@@ -130,10 +163,19 @@ SuperpixelDepthSegmenter::SuperpixelDepthSegmenter(const rclcpp::Node::SharedPtr
 
     raw_depth_img_sub_.subscribe(node_.get(), depth_img_topic_, "raw", qos); // Not sure if this is right
     // raw_label_img_sub_.subscribe(it, label_img_topic, 3);
-    raw_normal_img_sub_.subscribe(node_.get(), normal_img_topic_, "raw", qos);// Not sure if this is right
+    if (params_.use_normals_)
+    {
+        raw_normal_img_sub_.subscribe(node_.get(), normal_img_topic_, "raw", qos);// Not sure if this is right
 
-    msg_sync_ = std::make_shared<MsgSynchronizer>(raw_depth_img_sub_, raw_normal_img_sub_, 3); // raw_label_img_sub_,
-    msg_sync_->registerCallback(std::bind(&SuperpixelDepthSegmenter::allImageCallback, this, std::placeholders::_1, std::placeholders::_2)); // , _3
+        msg_sync_ = std::make_shared<MsgSynchronizer>(raw_depth_img_sub_, raw_normal_img_sub_, 3); // raw_label_img_sub_,
+        msg_sync_->registerCallback(std::bind(&SuperpixelDepthSegmenter::allImageCallback, this, std::placeholders::_1, std::placeholders::_2)); // , _3
+    }
+    else
+    {
+        // Depth only: the floor image alone, with no normal image to wait for.
+        raw_depth_img_sub_.registerCallback(
+            [this](const sensor_msgs::msg::Image::ConstSharedPtr & depth) { allImageCallback(depth, nullptr); });
+    }
 
     if (params_.use_floor_points_)
     {
@@ -366,7 +408,7 @@ bool SuperpixelDepthSegmenter::notReceivedImage()
 {
     bool notReceivedDepth = notReceivedDepthImage();
     // bool notReceivedLabel = notReceivedLabelImage();
-    bool notReceivedNormal = notReceivedNormalImage();
+    bool notReceivedNormal = params_.use_normals_ && notReceivedNormalImage();
 
     if (notReceivedDepth)
         RCLCPP_WARN_STREAM(node_->get_logger(), "Not received depth image on topic: " << depth_img_topic_);
@@ -460,7 +502,16 @@ void SuperpixelDepthSegmenter::run()
     {
         raw_depth_img_ptr_ = cv_bridge::toCvCopy(raw_depth_img_msg_, sensor_msgs::image_encodings::TYPE_32FC1);
         // raw_label_img_ptr_ = cv_bridge::toCvCopy(raw_label_img_msg_, sensor_msgs::image_encodings::TYPE_8UC1);
-        raw_normal_img_ptr_ = cv_bridge::toCvCopy(raw_normal_img_msg_, sensor_msgs::image_encodings::TYPE_32FC3);
+        if (params_.use_normals_)
+            raw_normal_img_ptr_ = cv_bridge::toCvCopy(raw_normal_img_msg_, sensor_msgs::image_encodings::TYPE_32FC3);
+        else
+        {
+            const cv::Size size = raw_depth_img_ptr_->image.size();
+            if (placeholder_normal_img_.size() != size)
+                placeholder_normal_img_ = cv::Mat(size, CV_32FC3, cv::Scalar(0, -1, 0));
+            raw_normal_img_ptr_ = cv_bridge::CvImagePtr(new cv_bridge::CvImage(
+                raw_depth_img_msg_->header, sensor_msgs::image_encodings::TYPE_32FC3, placeholder_normal_img_));
+        }
 
     } catch (cv_bridge::Exception& e)
     {
@@ -773,7 +824,8 @@ bool SuperpixelDepthSegmenter::seedCenter(const cv::Mat & depth_image, const cv:
     if (!isPixelValid(depth_image, normal_image, seed, params_.k_c_, params_.pixel_tilt_check_)) // label_image,
         return false;
     const float depth = depth_image.at<float>(seed.y, seed.x);
-    const cv::Vec3f normal = normal_image.at<cv::Vec3f>(seed.y, seed.x);
+    const cv::Vec3f normal = params_.use_normals_ ? normal_image.at<cv::Vec3f>(seed.y, seed.x)
+                                                  : fitSeedNormal(depth_image, normal_image, seed, std::max(2, params_.step_ / 4));
     center = {(double) seed.x, (double) seed.y, depth, normal.val[0], normal.val[1], normal.val[2],
               (double) next_center_id_++};
     return true;
@@ -858,6 +910,25 @@ void SuperpixelDepthSegmenter::saveWarmCenters()
     warm_centers_.clear();
     for (const auto & s : saved)
         warm_centers_.push_back(s.second);
+}
+
+cv::Vec3f SuperpixelDepthSegmenter::fitSeedNormal(const cv::Mat & depth_image, const cv::Mat & normal_image,
+                                                  const cv::Point & seed, int radius)
+{
+    PlaneSums sums;
+    for (int r = seed.y - radius; r <= seed.y + radius; r++)
+        for (int c = seed.x - radius; c <= seed.x + radius; c++)
+        {
+            const cv::Point p(c, r);
+            if (!isPixelValid(depth_image, normal_image, p, params_.k_c_, params_.pixel_tilt_check_))
+                continue;
+            cv::Vec3f pt;
+            pixelToEgocanFrame(pt, p, depth_image.at<float>(r, c), params_);
+            sums.add(pt);
+        }
+    cv::Vec3f normal(0, -1, 0);
+    sums.normal(normal);
+    return normal;
 }
 
 cv::Point SuperpixelDepthSegmenter::findCentroid(const cv::Mat & depth_image, 
@@ -1016,6 +1087,7 @@ void SuperpixelDepthSegmenter::updateCenters(const cv::Mat & depth_image,
     }
 
     superpixels_ = std::vector<std::vector<cv::Point>>(centers_.size());
+    std::vector<PlaneSums> planeSums(params_.use_normals_ ? 0 : centers_.size());
     /* Compute the new cluster centers. */
     for (int r = 0; r < depth_image.rows; r++) 
     {
@@ -1036,6 +1108,12 @@ void SuperpixelDepthSegmenter::updateCenters(const cv::Mat & depth_image,
                 centers_[cluster_id][3] += normal.val[0];
                 centers_[cluster_id][4] += normal.val[1];
                 centers_[cluster_id][5] += normal.val[2];
+                if (!params_.use_normals_)
+                {
+                    cv::Vec3f pt;
+                    pixelToEgocanFrame(pt, current, depth, params_);
+                    planeSums[cluster_id].add(pt);
+                }
                 
                 center_counts_[cluster_id] += 1; 
 
@@ -1068,9 +1146,11 @@ void SuperpixelDepthSegmenter::updateCenters(const cv::Mat & depth_image,
         centers_[j][0] = int(round(centers_[j][0]));
         centers_[j][1] = int(round(centers_[j][1]));
 
-        // Re-normalize
+        // Re-normalize (depth only: the plane through the cluster's own points instead of the mean normal)
         cv::Vec3f normal = cv::Vec3f(centers_[j][3], centers_[j][4], centers_[j][5]);
         cv::Vec3f re_normal = normal / cv::norm(normal);
+        if (!params_.use_normals_ && !planeSums[j].normal(re_normal))
+            re_normal = cv::Vec3f(0, -1, 0);
         centers_[j][3] = re_normal.val[0];
         centers_[j][4] = re_normal.val[1];
         centers_[j][5] = re_normal.val[2];
@@ -1094,13 +1174,16 @@ void SuperpixelDepthSegmenter::updateCenters(const cv::Mat & depth_image,
             center = cv::Point(centers_[j][0], centers_[j][1]);
             new_center = findClosestPixel(j, center, depth_image, normal_image); // label_image, 
             depth = depth_image.at<float>(new_center.y, new_center.x);
-            normal = normal_image.at<cv::Vec3f>(new_center.y, new_center.x);
             centers_[j][0] = new_center.x;
             centers_[j][1] = new_center.y;
             centers_[j][2] = depth;
-            centers_[j][3] = normal.val[0];
-            centers_[j][4] = normal.val[1];
-            centers_[j][5] = normal.val[2];
+            if (params_.use_normals_)  // depth only: keep the cluster's plane normal
+            {
+                normal = normal_image.at<cv::Vec3f>(new_center.y, new_center.x);
+                centers_[j][3] = normal.val[0];
+                centers_[j][4] = normal.val[1];
+                centers_[j][5] = normal.val[2];
+            }
         }
 
         if (params_.ransac_)
@@ -1354,7 +1437,7 @@ bool SuperpixelDepthSegmenter::checkConstraints(const int & center_idx,
     cv::Vec3f centerEgocanPt;
     pixelToEgocanFrame(centerEgocanPt, center_pixel, center_depth, params_);
 
-    bool normal_check = normal.dot(center_normal) > 0.75;
+    bool normal_check = !params_.use_normals_ || normal.dot(center_normal) > 0.75;
 
     bool plane_distance_check = std::abs( (centerEgocanPt - egocanPt).dot(center_normal))  < 0.01;
 
@@ -1395,7 +1478,7 @@ double SuperpixelDepthSegmenter::computeDistance(const int & center_idx,
 
 
     // Normal term
-    double d_normal = (1.0 - normal.dot(center_normal));
+    double d_normal = params_.use_normals_ ? (1.0 - normal.dot(center_normal)) : 0.0;
 
     // RCLCPP_INFO_STREAM(node_->get_logger(), "           normal: " << normal);
     // RCLCPP_INFO_STREAM(node_->get_logger(), "           center_normal: " << center_normal);

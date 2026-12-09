@@ -30,6 +30,13 @@ def generate_launch_description():
         description="Publish SuperpixelArray tokens on /perception/superpixels",
     )
 
+    declare_use_normals = DeclareLaunchArgument(
+        "use_normals",
+        default_value="true",
+        description="false: depth-only ablation, no normal estimation node (set use_normals false on the egocan and "
+                    "superpixel nodes too, through params_file)",
+    )
+
     declare_use_sim_time = DeclareLaunchArgument(
         "use_sim_time",
         default_value="true",
@@ -81,6 +88,7 @@ def generate_launch_description():
             "use_sim_time": use_sim_time,
             "params_file": LaunchConfiguration("params_file"),  # its depth_img_normal_estimation_node section
         }.items(),
+        condition=IfCondition(LaunchConfiguration("use_normals")),
     )
 
     semantic_egocan_ld = IncludeLaunchDescription(
@@ -121,6 +129,7 @@ def generate_launch_description():
             declare_use_sim_time,
             declare_publish_superpixel_array,
             declare_params_file,
+            declare_use_normals,
             # declare_visualization_config_file_cmd,
             normal_estimation_ld,
             semantic_egocan_ld,
