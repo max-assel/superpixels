@@ -40,6 +40,7 @@ struct SuperpixelParams
     bool snapping_ = false; // Snap clusters to nearest actual pixel
     bool publish_superpixel_array_ = false; // Publish SuperpixelArray tokens for the learned policy and evaluator
     bool use_normals_ = true; // false = depth-only ablation: no normal image; pixel validity, the SLIC distance and the constraint ignore normals, and every center's normal is a least-squares plane through its own points (RANSAC refines it as before; the region tilt check stays)
+    bool use_labels_ = false; // steppability: floor labels (egocan fused) exclude passable, non-passable and duckable pixels from regions; unknown and steppable stay under the geometric checks; connectivity never links across an excluded pixel
     bool pixel_tilt_check_ = true; // Drop pixels whose own normal is more than ~25.8 deg from vertical; false = keep them and leave steep surfaces to the region check on the RANSAC normal (isClusterCentroidValid)
     bool debug_pixel_counts_ = false; // Add per-step counts of real valid pixels kept (clean, SLIC, connectivity, hull) to /perception/timing
     bool footprint_hull_ = false; // SuperpixelArray hulls from each superpixel's footprint (Footprint.h footprintHull) instead of all its points; PlanarTerrain unchanged

@@ -81,6 +81,8 @@ SuperpixelDepthSegmenter::SuperpixelDepthSegmenter(const rclcpp::Node::SharedPtr
     params_.debug_pixel_counts_ = node_->get_parameter_or<bool>("debug_pixel_counts", false);
     params_.pixel_tilt_check_ = node_->get_parameter_or<bool>("pixel_tilt_check", true);
     params_.use_normals_ = node_->get_parameter_or<bool>("use_normals", true);
+    params_.use_labels_ = node_->get_parameter_or<bool>("use_labels", false);
+    RCLCPP_INFO_STREAM(node_->get_logger(), "       use_labels_: " << params_.use_labels_);
     RCLCPP_INFO_STREAM(node_->get_logger(), "       use_normals_: " << params_.use_normals_);
     RCLCPP_INFO_STREAM(node_->get_logger(), "       pixel_tilt_check_: " << params_.pixel_tilt_check_);
     RCLCPP_INFO_STREAM(node_->get_logger(), "       footprint_hull_: " << params_.footprint_hull_);
@@ -187,6 +189,19 @@ SuperpixelDepthSegmenter::SuperpixelDepthSegmenter(const rclcpp::Node::SharedPtr
                 floor_points_msgs_[rclcpp::Time(msg->header.stamp).nanoseconds()] = msg;
                 while (floor_points_msgs_.size() > 5)
                     floor_points_msgs_.erase(floor_points_msgs_.begin());
+            });
+    }
+
+    if (params_.use_labels_)
+    {
+        const std::string floor_labels_topic = node_->get_parameter_or<std::string>("floor_labels_topic", "/floor_labels");
+        floor_labels_sub_ = node_->create_subscription<sensor_msgs::msg::Image>(floor_labels_topic, rclcpp::QoS(3),
+            [this](sensor_msgs::msg::Image::ConstSharedPtr msg)
+            {
+                std::lock_guard<std::mutex> lock(img_mutex_);
+                floor_labels_msgs_[rclcpp::Time(msg->header.stamp).nanoseconds()] = msg;
+                while (floor_labels_msgs_.size() > 5)
+                    floor_labels_msgs_.erase(floor_labels_msgs_.begin());
             });
     }
 
@@ -381,12 +396,13 @@ bool SuperpixelDepthSegmenter::frameReady()
     std::lock_guard<std::mutex> lock(img_mutex_);
     if (pending_.empty())
         return false;
-    if (!params_.use_floor_points_)
+    if (!params_.use_floor_points_ && !params_.use_labels_)
         return true;
-    // The floor points come on their own topic, published with the floor image; give them up to 200 ms.
+    // The floor points and labels come on their own topics, published with the floor image; give them up to 200 ms.
     const int64_t stamp = rclcpp::Time(pending_.front().depth->header.stamp).nanoseconds();
-    return floor_points_msgs_.count(stamp) > 0 ||
-           std::chrono::steady_clock::now() - pending_.front().arrival > std::chrono::milliseconds(200);
+    const bool have = (!params_.use_floor_points_ || floor_points_msgs_.count(stamp) > 0) &&
+                      (!params_.use_labels_ || floor_labels_msgs_.count(stamp) > 0);
+    return have || std::chrono::steady_clock::now() - pending_.front().arrival > std::chrono::milliseconds(200);
 }
 
 bool SuperpixelDepthSegmenter::notReceivedDepthImage()
@@ -467,6 +483,19 @@ void SuperpixelDepthSegmenter::run()
                                << " so far); back-projecting to pixel centers");
     }
     lastConnectivityMs_ = 0.0;
+
+    // The floor labels of this exact frame (use_labels), or none: then every pixel is unknown.
+    cv::Mat floor_labels;
+    excluded_ = cv::Mat();
+    if (params_.use_labels_)
+    {
+        auto it = floor_labels_msgs_.find(lookupTime.nanoseconds());
+        if (it != floor_labels_msgs_.end())
+            floor_labels = cv_bridge::toCvShare(it->second, sensor_msgs::image_encodings::TYPE_8UC1)->image;
+        else if (++floor_labels_misses_ % 50 == 1)
+            RCLCPP_WARN_STREAM(node_->get_logger(), "No floor labels for this frame (" << floor_labels_misses_
+                               << " so far); segmenting without labels");
+    }
 
     // try
     // {
@@ -601,6 +630,22 @@ void SuperpixelDepthSegmenter::run()
                                             preprocessed_depth_img, preprocessed_normal_img); // preprocessed_label_img, 
 
     // RCLCPP_INFO_STREAM(node_->get_logger(), " after preprocessing, (480, 480) is: " << preprocessed_depth_img.at<float>(480, 480));
+
+    // Steppability: passable (2), non-passable (1) and duckable (4) pixels leave every region: invalid from here on.
+    // Unknown (0) and steppable (3) pixels stay, under the geometric checks only.
+    if (!floor_labels.empty() && floor_labels.size() == preprocessed_depth_img.size())
+    {
+        excluded_ = (floor_labels == 1) | (floor_labels == 2) | (floor_labels == 4);
+        excluded_ /= 255;
+        preprocessed_depth_img.setTo(0.0f, excluded_);
+        cv::integral(excluded_, excludedIntegral_, CV_32S);
+        if (params_.debug_pixel_counts_)
+        {
+            lastCounts_["px_label_excluded"] = cv::countNonZero(excluded_ & realMask_);
+            lastCounts_["px_label_unknown"] = cv::countNonZero((floor_labels == 0) & realMask_);
+            lastCounts_["px_label_steppable"] = cv::countNonZero((floor_labels == 3) & realMask_);
+        }
+    }
 
     preprocessEnd = std::chrono::steady_clock::now();
     // int64_t preprocess_total_time = std::chrono::duration_cast<std::chrono::microseconds>(preprocessEnd - preprocessBegin).count();
@@ -1230,9 +1275,14 @@ void SuperpixelDepthSegmenter::enforceConnectivity(const cv::Mat & depth_image)
         for (int c = 0; c < cols; c++)
             if (clusters_.at<int>(r, c) != -1)
                 pixelToEgocanFrame(points.at<cv::Vec3f>(r, c), cv::Point(c, r), depth_image.at<float>(r, c), params_);
-    auto close = [&](int r1, int c1, int r2, int c2) {
+    auto close3d = [&](int r1, int c1, int r2, int c2) {
         const cv::Vec3f d = points.at<cv::Vec3f>(r1, c1) - points.at<cv::Vec3f>(r2, c2);
         return d.dot(d) <= maxEdgeSq;
+    };
+    // Steppability: two pixels connect only if no excluded-label pixel lies on the pixel line between them.
+    const bool labels = !excluded_.empty();
+    auto close = [&](int r1, int c1, int r2, int c2) {
+        return close3d(r1, c1, r2, c2) && !(labels && lineBlocked(cv::Point(c1, r1), cv::Point(c2, r2)));
     };
     // Neighbor offsets within the pixel radius (a square window, excluding the pixel itself).
     std::vector<cv::Point> offsets;
@@ -1323,6 +1373,28 @@ void SuperpixelDepthSegmenter::enforceConnectivity(const cv::Mat & depth_image)
     }
     RCLCPP_DEBUG_STREAM(node_->get_logger(), "connectivity: " << componentPixels.size() << " components, "
                         << merged << " merged, " << created << " new clusters, " << dropped << " dropped");
+}
+
+/* An excluded-label pixel strictly between a and b on the pixel line (Bresenham); integral-image fast path. */
+bool SuperpixelDepthSegmenter::lineBlocked(const cv::Point & a, const cv::Point & b) const
+{
+    const int x0 = std::min(a.x, b.x), x1 = std::max(a.x, b.x) + 1, y0 = std::min(a.y, b.y), y1 = std::max(a.y, b.y) + 1;
+    if (excludedIntegral_.at<int>(y1, x1) - excludedIntegral_.at<int>(y0, x1) - excludedIntegral_.at<int>(y1, x0)
+        + excludedIntegral_.at<int>(y0, x0) == 0)
+        return false;  // no excluded pixel in the bounding box
+    int x = a.x, y = a.y;
+    const int dx = std::abs(b.x - a.x), dy = -std::abs(b.y - a.y), sx = a.x < b.x ? 1 : -1, sy = a.y < b.y ? 1 : -1;
+    int err = dx + dy;
+    while (true)
+    {
+        const int e2 = 2 * err;
+        if (e2 >= dy) { err += dy; x += sx; }
+        if (e2 <= dx) { err += dx; y += sy; }
+        if (x == b.x && y == b.y)
+            return false;
+        if (excluded_.at<uint8_t>(y, x))
+            return true;
+    }
 }
 
 /* debug_pixel_counts: real (non-filled) valid pixels currently assigned to a cluster. */

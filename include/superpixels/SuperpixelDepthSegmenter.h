@@ -143,6 +143,13 @@ class SuperpixelDepthSegmenter
         // Egocan floor points by stamp (use_floor_points), matched to the floor image in run()
         rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr floor_points_sub_;
         std::map<int64_t, sensor_msgs::msg::Image::ConstSharedPtr> floor_points_msgs_;
+        // Steppability floor labels by stamp (use_labels), matched to the floor image in run()
+        rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr floor_labels_sub_;
+        std::map<int64_t, sensor_msgs::msg::Image::ConstSharedPtr> floor_labels_msgs_;
+        int floor_labels_misses_ = 0;
+        cv::Mat excluded_;          // CV_8U, 1 where this frame's label excludes the pixel (empty: no labels)
+        cv::Mat excludedIntegral_;  // integral image of excluded_, for the connectivity fast path
+        bool lineBlocked(const cv::Point & a, const cv::Point & b) const;  // an excluded pixel strictly between a and b
         bool lastRunOk_ = false;
         // Floor images (with normals) not yet segmented, oldest first, at most frameQueueSize_: frames that
         // arrive together (bursts) are all segmented in order, as elevation mapping fuses its queued frames.
