@@ -56,7 +56,7 @@ struct SuperpixelParams
     int density_min_points_ = 4; // DBSCAN core-point threshold (neighbors within density_eps_, including itself)
 
     // PlanarTerrain regions (Footprint.h)
-    double foot_radius_ = 0.02; // Foot radius (m): boundaries and insets keep this clearance
+    double foot_radius_ = 0.022; // Foot radius (m), Unitree Go2 foot sphere: insets keep this clearance from the boundary (rounded up to footprint_resolution_)
     bool footprint_regions_ = false; // Non-convex footprint as boundary and the footprint eroded by the foot as insets, instead of the radially shrunk hull
     double footprint_resolution_ = 0.005; // Rasterization of each region's points in its plane (m)
     double footprint_close_radius_ = 0.025; // Gaps up to this wide inside a footprint are closed (m); about the connectivity pixel radius

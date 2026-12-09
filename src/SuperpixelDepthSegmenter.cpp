@@ -59,7 +59,7 @@ SuperpixelDepthSegmenter::SuperpixelDepthSegmenter(const rclcpp::Node::SharedPtr
     params_.density_eps_ = node_->get_parameter_or<double>("density_eps", 0.015);
     params_.density_min_points_ = node_->get_parameter_or<int>("density_min_points", 4);
     params_.use_floor_points_ = node_->get_parameter_or<bool>("use_floor_points", false);
-    params_.foot_radius_ = node_->get_parameter_or<double>("foot_radius", 0.02);
+    params_.foot_radius_ = node_->get_parameter_or<double>("foot_radius", 0.022);
     params_.footprint_regions_ = node_->get_parameter_or<bool>("footprint_regions", false);
     params_.footprint_resolution_ = node_->get_parameter_or<double>("footprint_resolution", 0.005);
     params_.footprint_close_radius_ = node_->get_parameter_or<double>("footprint_close_radius", 0.025);

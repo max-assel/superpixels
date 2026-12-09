@@ -146,7 +146,7 @@ namespace
 
     cv::Mat footKernel(const SuperpixelParams & params)
     {
-        const int footCells = std::max(1, (int) std::ceil(params.foot_radius_ / params.footprint_resolution_));
+        const int footCells = std::max(1, (int) std::ceil(params.foot_radius_ / params.footprint_resolution_ - 1e-6));
         return cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(2 * footCells + 1, 2 * footCells + 1));
     }
 }
